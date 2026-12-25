@@ -33,6 +33,9 @@ class ToolInfo:
     name: str
     description: str
     input_schema: dict
+    output_schema: dict | None = None   # declared MCP outputSchema, if any
+    title: str | None = None
+    annotations: dict | None = None     # wire names: readOnlyHint, destructiveHint, ...
 
     @property
     def qualified_name(self) -> str:
@@ -44,8 +47,24 @@ class ToolInfo:
             "server": self.server,
             "name": self.name,
             "description": self.description,
+            "title": self.title,
             "input_schema": self.input_schema,
+            "output_schema": self.output_schema,
+            "annotations": self.annotations,
         }
+
+
+def _to_tool_info(server: str, t: types.Tool) -> ToolInfo:
+    ann = t.annotations.model_dump(mode="json", by_alias=True, exclude_none=True) if t.annotations else None
+    return ToolInfo(
+        server=server,
+        name=t.name,
+        description=t.description or "",
+        input_schema=t.input_schema or {},
+        output_schema=t.output_schema or None,
+        title=t.title or (ann or {}).get("title"),
+        annotations=ann or None,
+    )
 
 
 async def _patch_tool_schemas(message, call_next):
@@ -110,10 +129,7 @@ class ServerConnection:
         while True:
             params = types.PaginatedRequestParams(cursor=cursor) if cursor else None
             res = await session.list_tools(params=params)
-            tools += [
-                ToolInfo(self.spec.key, t.name, t.description or "", t.input_schema or {})
-                for t in res.tools
-            ]
+            tools += [_to_tool_info(self.spec.key, t) for t in res.tools]
             cursor = res.next_cursor
             if not cursor:
                 return tools
