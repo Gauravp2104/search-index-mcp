@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+.pytest_cache/
+
+# upstream benchmark checkout (fetched by scripts/fetch_livemcpbench.sh)
+third_party/
+
+# generated outputs
+data/*
+!data/.gitkeep
+workspace/*
+!workspace/.gitkeep
+
+# private docs
+problem_statement.pdf
