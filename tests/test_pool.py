@@ -1,6 +1,6 @@
 import pytest
 
-from cmr.pool import build_pool, find_duplicates, remap_labels, tool_text
+from cmr.pool import build_pool, classify, remap_labels, tool_text
 
 MCP = [{"id": "time__get_current_time", "server": "time", "name": "get_current_time", "description": "Get time"},
        {"id": "excel__read_sheet", "server": "excel", "name": "read_sheet", "description": "Read a sheet"}]
@@ -13,9 +13,27 @@ def test_tool_text_name_only_when_no_description():
     assert tool_text({"name": "x", "description": ""}) == "x"
 
 
-def test_find_duplicates_uses_threshold():
-    dups = find_duplicates(TR, MCP, [(0, 0.95), (1, 0.70)], threshold=0.9)
-    assert [(d.id, d.match) for d in dups] == [("toolret__a", "time__get_current_time")]
+TR3 = TR + [{"id": "toolret__c", "name": "Excel Reader", "description": "Read cells"}]
+
+
+def test_classify_auto_band_and_below():
+    near = [(0, 0.95), (1, 0.70), (1, 0.88)]
+    calls = []
+
+    def judge(pairs):
+        calls.append([(t["id"], m["id"]) for t, m in pairs])
+        return [True]
+
+    v = {x.id: x for x in classify(TR3, MCP, near, auto_threshold=0.92, judge_from=0.86, judge=judge)}
+    assert calls == [[("toolret__c", "excel__read_sheet")]]       # only the band is judged
+    assert (v["toolret__a"].duplicate, v["toolret__a"].decided_by) == (True, "embedding")
+    assert (v["toolret__c"].duplicate, v["toolret__c"].decided_by) == (True, "judge")
+    assert "toolret__b" not in v                                     # below the band: kept, no verdict
+
+
+def test_classify_without_judge_keeps_band():
+    v = classify(TR3, MCP, [(0, 0.95), (1, 0.70), (1, 0.88)], 0.92, 0.86, judge=None)
+    assert {x.id: x.duplicate for x in v} == {"toolret__a": True, "toolret__c": False}
 
 
 def test_build_pool_drops_removed_and_tags_origin():
@@ -38,3 +56,22 @@ def test_remap_labels_redirects_and_dedupes():
         {"id": "time__get_current_time", "relevance": 1, "original_id": "toolret__a"},
         {"id": "toolret__b", "relevance": 1},
     ]
+
+
+def test_judge_parses_ollama_answer(monkeypatch):
+    import io
+    import json
+
+    from cmr import judge
+
+    sent = {}
+
+    def fake_urlopen(req, timeout):
+        sent.update(json.loads(req.data))
+        answer = {"tool_a_does": "x", "tool_b_does": "x", "duplicate": True}
+        return io.BytesIO(json.dumps({"response": json.dumps(answer)}).encode())
+
+    monkeypatch.setattr(judge.urllib.request, "urlopen", fake_urlopen)
+    assert judge.is_duplicate(TR[0], MCP[0]) is True
+    assert sent["model"] == "qwen2.5:3b" and sent["options"]["temperature"] == 0
+    assert "Current Time" in sent["prompt"] and "get_current_time" in sent["prompt"]

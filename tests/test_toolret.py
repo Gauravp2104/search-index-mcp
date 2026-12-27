@@ -1,4 +1,4 @@
-from cmr.toolret import OverlapIndex, convert_query, convert_tool, norm_type
+from cmr.toolret import convert_query, convert_tool, norm_type
 
 
 def test_norm_type():
@@ -50,26 +50,3 @@ def test_query_labels_use_catalog_ids():
     q = convert_query({"id": "q1", "query": "hi", "instruction": "i", "category": "web",
                        "labels": '[{"id": "apigen_tool_5", "doc": {}, "relevance": 1}]'}, "apigen")
     assert q["labels"] == [{"id": "toolret__apigen_tool_5", "relevance": 1}] and q["dataset"] == "apigen"
-
-
-def test_overlap_index_finds_lookalike():
-    idx = OverlapIndex([
-        {"id": "time__get_current_time", "name": "get_current_time", "description": "Get current time in a timezone"},
-        {"id": "excel__read_sheet", "name": "excel_read_sheet", "description": "Read values from an Excel sheet"},
-    ])
-    match, sim = idx.best_match({"name": "getCurrentTime", "description": "Returns the current time for a timezone"})
-    assert match == "time__get_current_time" and sim > 0.5
-
-
-def test_overlap_counts_words_missing_from_reference():
-    idx = OverlapIndex([
-        {"id": "web3__search", "name": "search", "description": ""},
-        {"id": "excel__read_sheet", "name": "excel_read_sheet", "description": "Read values from an Excel sheet"},
-        {"id": "time__get_current_time", "name": "get_current_time", "description": "Get current time"},
-        {"id": "git__git_log", "name": "git_log", "description": "Shows the commit logs"},
-        {"id": "maps__geocode", "name": "geocode", "description": "Convert an address to coordinates"},
-    ])
-    # Before the fix, words unknown to the reference were dropped and this scored 1.0.
-    _, sim = idx.best_match({"name": "searchRecalls", "description": "Search recalls"})
-    _, exact = idx.best_match({"name": "search", "description": ""})
-    assert exact == 1.0 and sim < 0.7

@@ -2,16 +2,23 @@
 
 A ToolRet tool that does the same job as a real MCP tool must not sit in the pool:
 for a LiveMCPBench task it would be an unlabeled correct answer, so retrieving it
-would be scored as a miss. We find such duplicates by embedding similarity (each
-ToolRet tool vs. its nearest MCP tool) and drop them. ToolRet query labels that
-point at a dropped tool are redirected to the MCP tool that replaced it, so ToolRet
-queries stay answerable against the pool.
+would be scored as a miss. Each ToolRet tool is compared with its nearest MCP tool
+by embedding cosine:
 
-Embedding work lives in scripts/build_pool.py; this module is pure data logic.
+    sim >= auto_threshold                    removed (near-certain duplicate)
+    judge_from <= sim < auto_threshold       an LLM judge decides
+    sim < judge_from                         kept
+
+ToolRet query labels that point at a removed tool are redirected to the MCP tool
+that replaced it, so ToolRet queries stay answerable against the pool.
+
+Embedding and LLM calls live in scripts/build_pool.py and cmr.judge; this module is
+pure data logic.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 MAX_DESC_CHARS = 1000
@@ -24,38 +31,48 @@ def tool_text(t: dict) -> str:
 
 
 @dataclass
-class Duplicate:
-    id: str            # ToolRet id removed from the pool
+class Verdict:
+    id: str            # ToolRet id
     name: str
-    match: str         # MCP tool id it duplicates
+    match: str         # nearest MCP tool id
     match_name: str
     sim: float         # embedding cosine
-    lexical_sim: float | None  # TF-IDF score from fetch_toolret.py, for reference
+    duplicate: bool
+    decided_by: str    # "embedding" (sim >= auto_threshold) or "judge"
 
 
-def find_duplicates(
+def classify(
     toolret: list[dict],
     mcp: list[dict],
     nearest: list[tuple[int, float]],
-    threshold: float,
-) -> list[Duplicate]:
-    """nearest[i] = (index into mcp, cosine) for toolret[i]. Returns those >= threshold."""
-    out = []
+    auto_threshold: float,
+    judge_from: float,
+    judge: Callable[[list[tuple[dict, dict]]], list[bool]] | None,
+) -> list[Verdict]:
+    """nearest[i] = (index into mcp, cosine) for toolret[i].
+
+    Returns a verdict for every tool at or above judge_from (those below are kept
+    without one). judge gets all band pairs at once, so the caller can batch,
+    parallelize and cache; with judge=None the band is kept.
+    """
+    out, band = [], []
     for t, (j, sim) in zip(toolret, nearest, strict=True):
-        if sim >= threshold:
-            m = mcp[j]
-            out.append(Duplicate(t["id"], t["name"], m["id"], m["name"], round(float(sim), 4),
-                                 t.get("livemcpbench_sim")))
-    return sorted(out, key=lambda d: -d.sim)
-
-
-def mcp_id(t: dict) -> str:
-    return t.get("id") or f"{t['server']}__{t['name']}"
+        if sim < judge_from:
+            continue
+        v = Verdict(t["id"], t["name"], mcp[j]["id"], mcp[j]["name"], round(float(sim), 4),
+                    sim >= auto_threshold, "embedding" if sim >= auto_threshold else "judge")
+        out.append(v)
+        if v.decided_by == "judge":
+            band.append((v, t, mcp[j]))
+    if band and judge:
+        for (v, _, _), dup in zip(band, judge([(t, m) for _, t, m in band]), strict=True):
+            v.duplicate = bool(dup)
+    return sorted(out, key=lambda v: -v.sim)
 
 
 def build_pool(mcp: list[dict], toolret: list[dict], removed: set[str]) -> list[dict]:
     """MCP tools first (tagged origin=livemcpbench), then ToolRet tools not in `removed`."""
-    pool = [{**t, "id": mcp_id(t), "origin": "livemcpbench"} for t in mcp]
+    pool = [{**t, "origin": "livemcpbench"} for t in mcp]
     pool += [t for t in toolret if t["id"] not in removed]
     ids = [t["id"] for t in pool]
     if len(ids) != len(set(ids)):

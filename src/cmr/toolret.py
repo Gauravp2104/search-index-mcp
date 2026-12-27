@@ -19,9 +19,7 @@ cmr.eval.metrics can score ToolRet queries. Parameter formats handled:
 from __future__ import annotations
 
 import json
-import math
 import re
-from collections import Counter, defaultdict
 from typing import Any
 
 ID_PREFIX = "toolret__"
@@ -178,55 +176,3 @@ def convert_query(row: dict, subset_name: str) -> dict:
             for l in labels if isinstance(l, dict) and l.get("id")
         ],
     }
-
-
-# ---- overlap with LiveMCPBench ------------------------------------------------
-
-_TOKEN = re.compile(r"[a-z0-9]+")
-_CAMEL = re.compile(r"(?<=[a-z])(?=[A-Z])")
-
-
-def tokens(text: str) -> list[str]:
-    return [t for t in _TOKEN.findall(_CAMEL.sub(" ", text).lower()) if len(t) > 1]
-
-
-class OverlapIndex:
-    """TF-IDF cosine between ToolRet tools and a small reference catalog.
-
-    Finds *candidate* ToolRet tools that duplicate a real (LiveMCPBench) tool's
-    capability. Duplicates must be kept out of distractor pools (they'd be unlabeled
-    correct answers) and training data (test leakage). Lexical cosine is only a
-    pre-filter: confirm candidates with embeddings or an LLM judge.
-    """
-
-    def __init__(self, reference: list[dict]):
-        self.ref_ids = [t["id"] for t in reference]
-        docs = [tokens(f"{t['name']} {t['name']} {t.get('description', '')[:400]}") for t in reference]
-        df = Counter(tok for d in docs for tok in set(d))
-        n = len(docs)
-        self.idf = {tok: math.log((n + 1) / (c + 1)) + 1 for tok, c in df.items()}
-        # Words absent from the reference get the highest idf: they still count toward a
-        # tool's norm, so "searchRecalls" no longer scores 1.0 against a bare "search".
-        self.oov_idf = math.log(n + 1) + 1
-        self.postings: dict[str, list[tuple[int, float]]] = defaultdict(list)
-        for i, d in enumerate(docs):
-            vec = self._vec(d)
-            for tok, w in vec.items():
-                self.postings[tok].append((i, w))
-
-    def _vec(self, toks: list[str]) -> dict[str, float]:
-        tf = Counter(toks)
-        vec = {t: (1 + math.log(c)) * self.idf.get(t, self.oov_idf) for t, c in tf.items()}
-        norm = math.sqrt(sum(w * w for w in vec.values())) or 1.0
-        return {t: w / norm for t, w in vec.items()}
-
-    def best_match(self, tool: dict) -> tuple[str | None, float]:
-        vec = self._vec(tokens(f"{tool['name']} {tool['name']} {tool.get('description', '')[:400]}"))
-        scores: dict[int, float] = defaultdict(float)
-        for tok, w in vec.items():
-            for i, rw in self.postings.get(tok, ()):
-                scores[i] += w * rw
-        if not scores:
-            return None, 0.0
-        i, s = max(scores.items(), key=lambda kv: kv[1])
-        return self.ref_ids[i], round(s, 3)
