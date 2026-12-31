@@ -178,6 +178,8 @@ source = { editable = "." }
 dependencies = [
     { name = "huggingface-hub" },
     { name = "mcp" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "pyarrow" },
     { name = "python-dotenv" },
 ]
@@ -197,6 +199,7 @@ embed = [
 requires-dist = [
     { name = "huggingface-hub", specifier = ">=2.8.0" },
     { name = "mcp", specifier = ">=2.4,<3" },
+    { name = "numpy", specifier = ">=2.4.6" },
     { name = "pyarrow", specifier = ">=27.0.0" },
     { name = "python-dotenv", specifier = ">=1.0" },
 ]
